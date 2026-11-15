@@ -1,10 +1,12 @@
 # F187N: geometric predictions and validation stopping
 
-Updated 2026-11-12 after mentor feedback and the user's ARC log excerpt for job
-859951. The cone-parameter head below is a **proposal, not an implemented or
-trained model**. Validation stopping is implemented separately in the existing
-pixel trainer, with an opt-in versioned configuration. No ARC job was submitted
-as part of this update. Existing frozen runs and labels are unchanged.
+Design recorded 2026-11-12 after mentor feedback and the user's ARC log excerpt
+for job 859951. Update 2026-11-14: the head, geometric renderer and joint loss
+are now implemented, with a frozen paired ARC workflow. See the
+[implementation and comparison protocol](F187N_GEOMETRY_COMPARISON.md).
+Local checks do not establish ARC execution or scientific accuracy. No new ARC
+job was submitted by the local assistant. Existing frozen runs and labels are
+unchanged. The design discussion below retains its original motivation.
 
 ## New diagnostic evidence
 
@@ -56,7 +58,8 @@ periodic axis loss, scale-normalized opening/radius losses and a differentiable
 mask-consistency term. The hard inference renderer guarantees the stated shape;
 a numerical soft renderer for training is separate from the physical gas
 illumination prescription. Version all bounds and loss weights before fitting.
-These remain proposed choices requiring tests and a controlled comparison.
+The v1 implementation declares its bounds and loss weights explicitly and
+tests label/raster conventions; a controlled ARC comparison remains pending.
 
 Retain the original free pixel mask as an evidence/residual diagnostic. Display
 it beside the constrained mask and input: a neat cone can still have a wrong
@@ -106,5 +109,6 @@ Early stopping reduces needless fitting after validation plateaus. It cannot
 guarantee generalization, repair ambiguous targets or replace more independent
 data. Compare the free-mask and proposed geometric outputs under the same
 predeclared validation policy, report failed/detected cone counts, and retain a
-new final assessment set. Shape-head implementation and its ARC comparison
-remain future work; no geometry-head performance claim is made here.
+new final assessment set. The shape head is now implemented; its ARC comparison
+and real-galaxy assessment remain pending. No geometry-head performance claim
+is made here.

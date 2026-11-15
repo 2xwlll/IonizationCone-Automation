@@ -16,6 +16,8 @@
   "max_grad_norm": 5.0,
   "prediction_threshold": 0.5,
   "negative_area_flag_fraction": 0.01,
+  "boundary_tolerance_pixels": 2,
+  "save_test_predictions": true,
   "selection_metric": "val_balanced_mask_score",
   "early_stopping": {
     "enabled": true,

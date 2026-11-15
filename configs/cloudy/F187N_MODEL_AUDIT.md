@@ -1,11 +1,19 @@
 # F187N model, loss, and evaluation audit
 
+Update 2026-11-14: a projected cone-parameter head, hard/soft renderer and joint
+loss are implemented alongside the preserved pixel-only model. The new
+[controlled comparison](../../docs/F187N_GEOMETRY_COMPARISON.md) uses fresh
+realizations, matched shared-backbone initialization and validation stopping,
+and reports both the free mask and constrained output. The geometric prior
+and additional supervision are explicit; ARC performance remains unestablished.
+
 Update 2026-11-12: user-supplied ARC job 859951 logs report successful fit-set
 memorization, including full-image Dice 0.9516 and boundary F1 0.9100 on four
 training realizations. This supports sharp-mask fitting capacity, not held-out
 accuracy. The pixel trainer now supports opt-in validation stopping with best
 checkpoint restoration. See the [constrained geometry proposal and safeguards](../../docs/F187N_CONSTRAINED_GEOMETRY_PROPOSAL.md).
-The geometry parameter head is proposed and not yet implemented or trained.
+At that date the geometry head was still a proposal; the implementation update
+above supersedes that status.
 
 Update 2026-11-09: the original ARC full run failed during epoch 18 after
 17 completed epochs. Scaled-gradient overflow handling and smoke-test precision

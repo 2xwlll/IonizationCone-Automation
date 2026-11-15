@@ -47,7 +47,7 @@ class UNet(nn.Module):
         self.final_conv = nn.Conv2d(features[0], out_channels, kernel_size=1)
         self.pool       = nn.MaxPool2d(kernel_size=2, stride=2)
 
-    def forward(self, x):
+    def forward_features(self, x):
         skip_connections = []
 
         for down in self.downs:
@@ -66,6 +66,8 @@ class UNet(nn.Module):
             x = torch.cat((skip, x), dim=1)
             x = self.ups[i + 1](x)
 
-        # raw logits — no sigmoid here
-        # BCEWithLogitsLoss and BCEDiceLoss apply sigmoid internally
-        return self.final_conv(x)
+        return x
+
+    def forward(self, x):
+        # Preserve the existing parameter names and raw-logit output contract.
+        return self.final_conv(self.forward_features(x))

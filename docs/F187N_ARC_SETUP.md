@@ -182,6 +182,11 @@ and [spectral constraints](../configs/cloudy/NGC1068_SPECTRAL_CONSTRAINTS.md).
 
 ## Logs, results, inspection, and retries
 
+The [paired pixel/geometry comparison](F187N_GEOMETRY_COMPARISON.md) implements
+the cone-parameter head and provides a fresh-seed CPU-generation to GPU-fitting
+launcher, common validation stopping, paired test reporting and automatic review
+export. It preserves all older runs and is a separate controlled experiment.
+
 For the next pixel-model comparison, opt-in validation stopping and the
 separate cone-parameter-head proposal are documented in
 [geometry and stopping safeguards](F187N_CONSTRAINED_GEOMETRY_PROPOSAL.md).

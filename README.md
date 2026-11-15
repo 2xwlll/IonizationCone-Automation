@@ -26,9 +26,11 @@ the training-only retry that reuses its dataset.
 The [ARC boundary-recovery diagnostic](docs/F187N_OVERFIT_DIAGNOSTIC.md)
 tests whether the current model can memorize sharp targets on a few training
 examples before expanding the population or network.
-The [constrained geometry proposal](docs/F187N_CONSTRAINED_GEOMETRY_PROPOSAL.md)
-records the successful memorization result, a proposed cone-parameter output,
-and implemented opt-in validation stopping for the pixel-model comparison.
+The [constrained geometry design](docs/F187N_CONSTRAINED_GEOMETRY_PROPOSAL.md)
+records the successful memorization result and validation safeguards.
+The implemented [pixel/geometry comparison](docs/F187N_GEOMETRY_COMPARISON.md)
+adds a cone-parameter head and geometric renderer, retains a free mask, and
+provides a fresh-seed ARC workflow with paired evaluation and review export.
 
 Saved NGC 1068 parameters, source settings, previews, and local data links are in
 [saved_runs/ngc1068_20260514](saved_runs/ngc1068_20260514/README.md).

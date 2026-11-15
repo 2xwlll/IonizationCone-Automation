@@ -1,0 +1,10 @@
+{
+  "schema": "f187n_geometry_comparison_v1",
+  "groups": 64,
+  "split_seed": 1731,
+  "parameter_seed": 1732,
+  "first_realization_seed": 51000,
+  "pixel_train_config": "configs/cloudy/train_f187n_pilot_v3_guarded.json",
+  "geometry_train_config": "configs/cloudy/train_f187n_geometry_v1.json",
+  "scope": "Same fresh grouped realizations and validation policy for pixel-only and joint cone-parameter models; shared spectral/reference inputs still limit generalization. No population-size or backbone-width change."
+}

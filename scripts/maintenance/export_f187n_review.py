@@ -66,6 +66,8 @@ def export_review(run_root, output, include_checkpoint=False):
     run_root, output = run_root.resolve(), output.resolve()
     if output.exists() or Path(str(output)+'.sha256').exists():
         raise ValueError('Export already exists; choose a fresh output filename')
+    if (run_root/'comparison/summary.json').is_file():
+        return export_geometry_comparison(run_root, output, include_checkpoint)
     if (run_root/'diagnostics/summary.json').is_file():
         return export_fit_review(run_root, output, include_checkpoint)
     model_root = run_root/'training/model'
@@ -196,6 +198,67 @@ def export_fit_review(run_root, output, include_checkpoint=False):
               'High fit-set scores are not evidence of generalization or real-galaxy accuracy.\n').encode('utf-8')
     result = write_export(output, files, metadata, readme)
     result.update(training_images=len(ids), selected_epochs=epochs, selected_checkpoint_included=include_checkpoint)
+    return result
+
+
+def export_geometry_comparison(run_root, output, include_checkpoint=False):
+    """Both selected models, original paired reports, and the same test subset."""
+    summary = json.loads((run_root/'comparison/summary.json').read_text())
+    configs = {name: json.loads((run_root/'training'/name/'config.json').read_text()) for name in ('pixel','geometry')}
+    dataset = Path(configs['pixel']['dataset']).resolve()
+    expected_hash = digest(dataset/'manifest.json')
+    if summary['dataset_manifest_sha256'] != expected_hash or any(c['dataset_manifest_sha256'] != expected_hash for c in configs.values()):
+        raise ValueError('Comparison export refers to different dataset manifests')
+    manifest = json.loads((dataset/'manifest.json').read_text())
+    if manifest.get('band') != 'F187N' or manifest.get('projection') != 'circular_cone_envelope_v2':
+        raise ValueError('Expected the corrected F187N comparison')
+    samples = {r['id']: r for r in manifest['samples']}
+    ids = summary['test_ids']
+    expected = {r['id'] for r in manifest['samples'] if r['split']=='test' and r['variant'] in ('full','cone_free')}
+    if len(ids) != len(set(ids)) or set(ids) != expected: raise ValueError('Comparison export test subset mismatch')
+    files = {}
+
+    def add(root, relative, prefix, expected=None):
+        path = safe_file(root, relative)
+        if expected is not None and digest(path) != expected: raise ValueError('Changed comparison file: '+str(path))
+        files[str(Path(prefix)/relative)] = path
+
+    add(dataset, 'manifest.json', 'dataset')
+    add(dataset, 'plan.json', 'dataset', manifest['plan_sha256'])
+    add(dataset, manifest['valid_file'], 'dataset', manifest['valid_sha256'])
+    for identifier in ids:
+        row = samples[identifier]
+        for field in ('image','mask'): add(dataset,row[field],'dataset',row[field+'_sha256'])
+    add(run_root,'snapshot.json','run')
+    frozen = json.loads((run_root/'snapshot.json').read_text())
+    for relative, expected in frozen['sha256'].items():
+        if not relative.startswith('code/'): raise ValueError('Unsafe comparison source prefix')
+        add(run_root,relative,'run',expected)
+    selected = {}
+    for name, config in configs.items():
+        model_root = run_root/'training'/name
+        report = json.loads((model_root/'test_report.json').read_text())
+        if [r['id'] for r in report['samples']] != ids: raise ValueError('Comparison model test IDs differ')
+        epoch = json.loads((model_root/'selection.json').read_text())['best_epoch']
+        if not isinstance(epoch,int) or not 1 <= epoch <= config['epochs']: raise ValueError('Invalid selected comparison epoch')
+        selected[name] = epoch
+        if include_checkpoint: add(run_root,'training/'+name+'/epoch_{:03d}.pth'.format(epoch),'run')
+    for folder in ('training','comparison','logs','submissions'):
+        for path in sorted((run_root/folder).rglob('*')):
+            if path.is_file() and path.suffix in ('.json','.jsonl','.csv','.png','.log','.npz','.html'):
+                add(run_root,str(path.relative_to(run_root)),'run')
+    metadata = {'schema':'f187n_geometry_comparison_export_v1','source_run':str(run_root),'source_dataset':str(dataset),
+        'test_ids':ids,'selected_epochs':selected,'selected_checkpoint_included':include_checkpoint,
+        'dataset_is_test_subset':True,'scope':'Same held-out cases for two fixed, validation-selected models; shared-generator pilot.'}
+    readme = ('F187N pixel-only / constrained-geometry comparison\n\n'
+        'Open run/comparison/index.html for the full case gallery and paired summary.\n'
+        'Both reports, curves, prediction arrays and optional selected checkpoints are included.\n'
+        'dataset/ contains ONLY evaluated test inputs/masks plus original full metadata.\n'
+        'It is not a complete training dataset. Absolute source paths remain as provenance.\n'
+        'The geometric model also has an auxiliary free mask and additional parameter supervision.\n'
+        'Straight output edges are an imposed prior, not proof of physical accuracy.\n').encode('utf-8')
+    result = write_export(output,files,metadata,readme)
+    result.update(test_images=len(ids),selected_epochs=selected,selected_checkpoint_included=include_checkpoint)
     return result
 
 

@@ -102,6 +102,34 @@ class ReviewExportTests(unittest.TestCase):
             self.assertNotIn('dataset/positive_image.npy', manifest['files'])
             self.assertIn('run/diagnostics/full/selected.pth', manifest['files'])
 
+    def test_comparison_export_includes_both_selected_models_and_same_test_subset(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);run,dataset=self.fixture(root)
+            config=json.loads((run/'training/model/config.json').read_text())
+            report=json.loads((run/'training/model/test_report.json').read_text())
+            for name in ('pixel','geometry'):
+                target=run/'training'/name;target.mkdir()
+                (target/'config.json').write_text(json.dumps(config))
+                (target/'test_report.json').write_text(json.dumps(report))
+                (target/'selection.json').write_text(json.dumps({'best_epoch':2}))
+                (target/'epoch_002.pth').write_bytes(name.encode())
+                (target/'epoch_001.pth').write_bytes(b'not selected')
+                (target/'test_predictions.npz').write_bytes(b'prediction arrays')
+            (run/'comparison').mkdir()
+            (run/'comparison/summary.json').write_text(json.dumps({'dataset_manifest_sha256':digest(dataset/'manifest.json'),
+                'test_ids':['positive','negative']}))
+            (run/'comparison/index.html').write_text('<h1>comparison</h1>')
+            output=root/'comparison.tar.gz';result=export_review(run,output,include_checkpoint=True)
+            manifest=verify_archive(output)
+            self.assertEqual(result['test_images'],2)
+            self.assertEqual(manifest['selected_epochs'],{'pixel':2,'geometry':2})
+            self.assertIn('run/training/pixel/epoch_002.pth',manifest['files'])
+            self.assertIn('run/training/geometry/epoch_002.pth',manifest['files'])
+            self.assertNotIn('run/training/pixel/epoch_001.pth',manifest['files'])
+            self.assertNotIn('dataset/training_image.npy',manifest['files'])
+            self.assertIn('run/comparison/index.html',manifest['files'])
+            self.assertIn('run/training/geometry/test_predictions.npz',manifest['files'])
+
     def test_changed_test_array_blocks_export(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

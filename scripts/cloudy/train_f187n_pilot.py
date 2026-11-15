@@ -19,6 +19,7 @@ from src.machine_learning.models.model_2d import UNet
 from src.machine_learning.losses.f187n import F187NLoss
 from src.machine_learning.optimization import scaled_optimizer_step
 from src.machine_learning.validation_stopping import ValidationStopping, balanced_mask_score
+from src.machine_learning.segmentation_metrics import boundary_f1
 from src.simple_utils.f187n_pilot_dataset import (
     VARIANTS, validate_manifest, sha256, write_json, fit_mask_angles, select_samples)
 from scripts.cloudy.compare_real_synthetic_cones import (
@@ -51,7 +52,7 @@ def binary_scores(predicted, target, aperture):
             'predicted_area_fraction': float(a.sum()/aperture.sum())}
 
 
-def test_report(model, loader, dataset, manifest, device, cfg):
+def test_report(model, loader, dataset, manifest, device, cfg, prediction_output=None):
     valid = np.load(dataset/'valid.npy', allow_pickle=False).astype(bool)
     east, north = sky_offsets(valid.shape, [127.5, 127.5], np.array(manifest['matrix_arcsec']))
     radius = np.hypot(east, north)
@@ -59,7 +60,7 @@ def test_report(model, loader, dataset, manifest, device, cfg):
     if not aperture.any():
         raise ValueError('Empty evaluation aperture')
     model.eval()
-    results, previews = [], []
+    results, previews, saved_predictions = [], [], {}
     with torch.no_grad():
         for x, y, indices in loader:
             logits = model(x.to(device))
@@ -101,6 +102,12 @@ def test_report(model, loader, dataset, manifest, device, cfg):
                     'baseline_common_annulus': binary_scores(baseline_mask, target, aperture),
                     'baseline_angle_errors': errors(primary['pa_east_of_north_deg'], primary['opening_full_deg'])
                     if primary else errors(None, None)})
+                if cfg.get('boundary_tolerance_pixels') is not None:
+                    results[-1]['model_boundary_f1_full_stamp'] = boundary_f1(
+                        predicted[k], target, cfg['boundary_tolerance_pixels']) if present else None
+                if prediction_output is not None:
+                    saved_predictions[row['id']+'_mask'] = predicted[k].astype(np.uint8)
+                    saved_predictions[row['id']+'_probability'] = logits[k, 0].float().sigmoid().cpu().numpy()
                 if len(previews) < 6:
                     previews.append((row['id'], x[k, 0].numpy(), target, predicted[k]))
     positives = [r for r in results if r['cone_present']]
@@ -128,6 +135,14 @@ def test_report(model, loader, dataset, manifest, device, cfg):
         'negative_baseline_flagged_count': sum(r['baseline_common_annulus']['predicted_area_fraction'] >= cfg['negative_area_flag_fraction'] for r in negatives),
         'method': 'Angle errors apply only to positive targets, with undefined failed fits and explicit counts. Model geometry uses fixed 0.3--1.5 arcsec annulus, 3-deg grid, no truth geometry. Baseline uses 0.7--3.3 arcsec angular excess; overlap and negative false-positive area use that common valid annulus. Empty/empty masks score overlap 1, but negative cases are excluded from positive overlap means. The 1% area flag is an experimental reporting rule, not a calibrated detection threshold.',
         'scope': manifest['validation_scope']}
+    if cfg.get('boundary_tolerance_pixels') is not None:
+        report['positive_mean_boundary_f1_full_stamp'] = float(np.mean([
+            r['model_boundary_f1_full_stamp'] for r in positives])) if positives else None
+        report['boundary_definition'] = {'tolerance_pixels': cfg['boundary_tolerance_pixels'],
+            'tolerance_arcsec': cfg['boundary_tolerance_pixels']*manifest['pixel_scale_arcsec'],
+            'aperture': 'full stamp; inner boundaries from 8-neighbor erosion, symmetric Euclidean tolerance'}
+    if prediction_output is not None:
+        np.savez_compressed(prediction_output, **saved_predictions)
     return report, previews
 
 
@@ -233,8 +248,10 @@ def main():
         ROOT/'src/machine_learning/models/model_2d.py', ROOT/'src/machine_learning/losses/f187n.py',
         ROOT/'src/machine_learning/optimization.py',
         ROOT/'src/machine_learning/validation_stopping.py',
+        ROOT/'src/machine_learning/segmentation_metrics.py',
         ROOT/'scripts/cloudy/compare_real_synthetic_cones.py']
     config = dict(cfg, variant=variant, epochs=epochs, device=args.device, dataset=str(dataset),
+        model_kind='pixel_unet_v1', parameters=sum(p.numel() for p in model.parameters()),
         smoke_test=args.smoke_test, dataset_manifest_sha256=sha256(dataset/'manifest.json'),
         python=sys.version, packages={name: version(name) for name in ('torch', 'numpy', 'scipy', 'astropy', 'matplotlib')},
         mixed_precision_used=amp,overflow_policy='skip overflowed FP16 optimizer update, reduce GradScaler scale, log event; fail on persistent overflow or unscaled nonfinite gradients',
@@ -322,7 +339,8 @@ def main():
         'criterion': stopping.mode+' '+stopping.metric+'; test evaluated once after selection',
         'validation_stopping': dict(stopping.state(), stopped_early=len(history)<epochs, epoch_cap=epochs),
         'score_definition': 'val_balanced_mask_score = 0.5 * (positive full-stamp Dice + 1 - negative full-stamp predicted area); selection objective, not detection accuracy'})
-    report, previews = test_report(model, loaders['test'], dataset, manifest, args.device, cfg)
+    report, previews = test_report(model, loaders['test'], dataset, manifest, args.device, cfg,
+        prediction_output=args.output/'test_predictions.npz' if cfg.get('save_test_predictions', False) else None)
     write_json(args.output/'test_report.json', report)
     save_previews(args.output/'test_predictions.png', previews)
     print(f'Completed diagnostic training; held-out report: {args.output/"test_report.json"}')
