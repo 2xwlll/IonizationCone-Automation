@@ -80,9 +80,12 @@ def geometry_test_report(model, loader, dataset, manifest, device, cfg, output):
     east, north = sky_offsets(valid.shape, [127.5, 127.5], np.array(manifest['matrix_arcsec']))
     aperture = valid & (np.hypot(east, north) > .7) & (np.hypot(east, north) < 3.3)
     arrays = {}; direct = []; free_iou = []; presence = []
+    by_mask = {'free': [], 'constrained': []}
+    margin_rad = math.radians(cfg.get('off_angle_margin_deg', 3.))
     factor = model.renderer.image_size/2*model.renderer.pixel_scale_arcsec
     for i, (sample, record) in enumerate(zip(report['samples'], adapter.records)):
-        truth = loader.dataset[i][1][0].numpy().astype(bool)
+        image, target, _ = loader.dataset[i]
+        truth = target[0].numpy().astype(bool)
         free = record['free_probability'] > cfg['prediction_threshold']
         detected = record['presence_score'] > cfg['prediction_threshold'] and record['axis_valid']
         predicted = {k: v for k, v in record.items() if k not in ('free_probability', 'cone_mask')}
@@ -93,6 +96,21 @@ def geometry_test_report(model, loader, dataset, manifest, device, cfg, output):
         sample['model_free_boundary_f1_full_stamp'] = boundary_f1(free, truth, cfg['boundary_tolerance_pixels']) if sample['cone_present'] else None
         errors = {'axis_error_deg': None, 'full_opening_error_deg': None, 'radial_cutoff_error_arcsec': None}
         if sample['cone_present']:
+            truth_params = loader.dataset.geometry_targets[i:i+1].to(device)
+            off_angle = model.renderer.outside_opening(truth_params, margin_rad)[0, 0].cpu().numpy()
+            outside = off_angle & ~truth & aperture
+            inside = truth & aperture
+            brightness = image[0].numpy()
+            faint = inside & (brightness <= np.median(brightness[inside])) if inside.any() else inside
+            diagnostics = {}
+            for kind, pred in (('free', free), ('constrained', record['cone_mask'])):
+                diagnostics[kind] = {
+                    'off_angle_fp_rate': float(pred[outside].mean()) if outside.any() else None,
+                    'in_cone_recall': float(pred[inside].mean()) if inside.any() else None,
+                    'faint_in_cone_recall': float(pred[faint].mean()) if faint.any() else None,
+                }
+                by_mask[kind].append(diagnostics[kind])
+            sample['angular_diagnostics'] = diagnostics
             free_iou.append(sample['model_free_common_annulus']['iou'])
             if detected:
                 geometry = sample['target_geometry']
@@ -117,6 +135,19 @@ def geometry_test_report(model, loader, dataset, manifest, device, cfg, output):
         direct_parameter_method='Continuous head errors on detected positives only, with coverage count; failures remain undefined. Primary model_angle_errors retain the same 3-degree mask fit used for the pixel baseline.')
     for key in ('axis_error_deg', 'full_opening_error_deg', 'radial_cutoff_error_arcsec'):
         report['positive_mean_direct_'+key] = float(np.mean([r[key] for r in direct])) if direct else None
+    averages = {}
+    for kind, rows in by_mask.items():
+        averages[kind] = {}
+        for metric in ('off_angle_fp_rate', 'in_cone_recall', 'faint_in_cone_recall'):
+            values = [row[metric] for row in rows if row[metric] is not None]
+            averages[kind][metric] = float(np.mean(values)) if values else None
+    report['positive_angular_diagnostics'] = {
+        'method': 'Per-case mean in valid 0.7–3.3 arcsec. Off-angle FP rate is over labeled '
+                  'background outside both lobes plus margin. Faint pixels are at or below '
+                  'the median input brightness within the labeled cone in that annulus.',
+        'margin_deg': math.degrees(margin_rad),
+        'mean': averages,
+    }
     report['method'] += ' Geometric model logits supplied to the common evaluator encode binary rendered masks; they are not pixel confidence estimates.'
     write_json(output/'test_report.json', report)
     np.savez_compressed(output/'test_predictions.npz', **arrays)
@@ -147,7 +178,12 @@ def main():
     parser.add_argument('--smoke-test', action='store_true')
     args = parser.parse_args()
     cfg = json.loads(args.config.read_text()); stopping = ValidationStopping(cfg)
-    if cfg['loss'] != 'f187n_joint_geometry_v1' or cfg['variant'] != 'full': raise ValueError('Use the explicit full-image geometry config')
+    loss_versions = ('f187n_joint_geometry_v1', 'f187n_joint_geometry_off_angle_v2')
+    if cfg['loss'] not in loss_versions or cfg['variant'] != 'full':
+        raise ValueError('Use an explicit full-image geometry config')
+    has_margin = cfg.get('off_angle_margin_deg') is not None
+    if has_margin != (cfg['loss'] == loss_versions[1]):
+        raise ValueError('Declare an off-angle margin only for the off-angle loss')
     epochs = args.epochs if args.epochs is not None else cfg['epochs']
     if epochs < 1 or cfg['batch_size'] < 2 or not 0 < cfg['prediction_threshold'] < 1 or cfg['max_grad_norm'] <= 0:
         raise ValueError('Invalid geometry training settings')
@@ -171,7 +207,8 @@ def main():
     if args.device == 'cuda' and not torch.cuda.is_available(): raise RuntimeError('Allocated CUDA GPU required; no fallback')
     model.to(args.device)
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg['learning_rate'])
-    loss_fn = ConeGeometryLoss(cfg['geometry_loss_weights'], cfg['bce_weight'], cfg['dice_weight'], cfg['pos_weight']).to(args.device)
+    loss_fn = ConeGeometryLoss(cfg['geometry_loss_weights'], cfg['bce_weight'], cfg['dice_weight'],
+                               cfg['pos_weight'], cfg.get('off_angle_margin_deg')).to(args.device)
     amp = bool(cfg['mixed_precision'] and args.device == 'cuda'); scaler = torch.amp.GradScaler('cuda', enabled=amp)
     args.output.mkdir(parents=True, exist_ok=False)
     paths = [Path(__file__), ROOT/'src/machine_learning/models/model_2d.py', ROOT/'src/machine_learning/models/cone_geometry.py',

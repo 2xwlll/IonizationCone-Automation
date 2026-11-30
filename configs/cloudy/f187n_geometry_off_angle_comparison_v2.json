@@ -1,0 +1,10 @@
+{
+  "schema": "f187n_geometry_comparison_v1",
+  "groups": 64,
+  "split_seed": 2731,
+  "parameter_seed": 2732,
+  "first_realization_seed": 71000,
+  "pixel_train_config": "configs/cloudy/train_f187n_pilot_v3_guarded.json",
+  "geometry_train_config": "configs/cloudy/train_f187n_geometry_off_angle_v2.json",
+  "scope": "Paired F187N pilot on fresh grouped realizations. Compare the existing pixel U-Net with the revised joint projected-angle and extent model. Shared spectral/reference inputs limit generalization."
+}

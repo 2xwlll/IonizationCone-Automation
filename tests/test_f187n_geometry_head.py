@@ -73,6 +73,34 @@ class GeometryHeadTests(unittest.TestCase):
         loss.backward()
         self.assertTrue(all(p.grad is not None and torch.isfinite(p.grad).all() for p in model.parameters()))
 
+    def test_off_angle_gradient_uses_both_lobes_and_only_positive_examples(self):
+        model = ConeGeometryUNet([[-.03, 0], [0, .03]], 64, [4, 8])
+        truth = self.parameters(pa=179., width=60.)
+        target = torch.cat((model.renderer.hard(truth).float(), torch.zeros(1, 1, 64, 64)))
+        angles = torch.tensor([[math.radians(179), math.radians(60), .7], [float('nan')]*3])
+        logits = torch.zeros_like(target, requires_grad=True)
+        output = {'free_logits': logits, 'raw_geometry': torch.ones(2, 5)}
+        weights = dict.fromkeys(('free_mask', 'presence', 'axis', 'opening', 'radius',
+                                 'rendered_mask', 'off_angle'), 1.)
+        loss = ConeGeometryLoss(weights, off_angle_margin_deg=3.)
+        penalty = loss.components(output, target, angles, model)['off_angle']
+        penalty.backward()
+        grad = logits.grad[0, 0]
+        self.assertGreater(grad[32, 12], 0.)  # Off-angle background.
+        self.assertEqual(grad[12, 32], 0.)     # One lobe.
+        self.assertEqual(grad[52, 32], 0.)     # Opposite lobe.
+        self.assertEqual(grad[32, 31], 0.)     # Excluded core.
+        self.assertFalse(logits.grad[1].any())  # Undefined angle on a negative pair.
+        self.assertEqual(loss.components(output, target*0, angles, model)['off_angle'], 0.)
+
+    def test_off_angle_guard_leaves_near_boundary_background_to_bce(self):
+        renderer = self.renderer()
+        angles = torch.tensor([[0., math.radians(60.), .7]])
+        outside = renderer.outside_opening(angles, 0.)
+        guarded = renderer.outside_opening(angles, math.radians(3.))
+        self.assertFalse((guarded & ~outside).any())
+        self.assertTrue((outside & ~guarded).any())
+
     def test_joint_model_learns_a_fixed_known_mixed_batch(self):
         torch.manual_seed(42)
         model=ConeGeometryUNet([[-.03,0],[0,.03]],64,[4,8])

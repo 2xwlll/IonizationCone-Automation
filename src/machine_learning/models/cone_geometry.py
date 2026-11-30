@@ -77,8 +77,22 @@ class BiconeRenderer(nn.Module):
         central = torch.zeros(image_size, image_size, dtype=torch.bool)
         central[image_size//2-1:image_size//2+2, image_size//2-1:image_size//2+2] = True
         fields['central_low'] = central
+        # Pixel-center sky coordinates for the angular background penalty.
+        coord = (torch.arange(image_size, dtype=torch.float64)-(image_size-1)/2)/(image_size/2)
+        low_y, low_x = torch.meshgrid(coord, coord, indexing='ij')
+        low_east = unit[0, 0]*low_x + unit[0, 1]*low_y
+        low_north = unit[1, 0]*low_x + unit[1, 1]*low_y
+        fields['pixel_pa_rad'] = torch.atan2(low_east, low_north).float()
+        fields['outside_excluded_core'] = torch.hypot(low_x, low_y) < 6/image_size
         # Reconstructed from saved config/grid, not learned checkpoint parameters.
         for name, value in fields.items(): self.register_buffer(name, value, persistent=False)
+
+    def outside_opening(self, parameters, margin_rad):
+        """Pixel centers beyond either labeled lobe, excluding the inner three pixels."""
+        pa = parameters[:, 0, None, None]
+        distance = (self.pixel_pa_rad-pa+math.pi/2).remainder(math.pi)-math.pi/2
+        limit = parameters[:, 1, None, None]/2 + margin_rad
+        return ((distance.abs() > limit) & ~self.outside_excluded_core)[:, None]
 
     def _downsample(self, high, dtype):
         over = self.config['oversample']

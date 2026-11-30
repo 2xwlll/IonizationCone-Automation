@@ -7,12 +7,19 @@ from src.machine_learning.losses.f187n import F187NLoss
 
 
 class ConeGeometryLoss(nn.Module):
-    def __init__(self, weights, bce_weight=1., dice_weight=1., pos_weight=1.):
+    def __init__(self, weights, bce_weight=1., dice_weight=1., pos_weight=1.,
+                 off_angle_margin_deg=None):
         super().__init__()
         self.weights = dict(weights)
         names = {'free_mask', 'presence', 'axis', 'opening', 'radius', 'rendered_mask'}
+        if off_angle_margin_deg is not None:
+            if not math.isfinite(off_angle_margin_deg) or not 0 <= off_angle_margin_deg < 90:
+                raise ValueError('Off-angle margin must be finite and in [0, 90) degrees')
+            names.add('off_angle')
         if set(weights) != names or any(not math.isfinite(v) or v <= 0 for v in weights.values()):
             raise ValueError('Declare positive finite weights for every geometry loss term')
+        self.off_angle_margin_rad = (None if off_angle_margin_deg is None
+                                     else math.radians(off_angle_margin_deg))
         self.free = F187NLoss(bce_weight, dice_weight, pos_weight)
 
     def components(self, output, target, parameters, model):
@@ -22,6 +29,8 @@ class ConeGeometryLoss(nn.Module):
         positive = target.sum((1, 2, 3)) > 0
         terms = {'free_mask': self.free(output['free_logits'], target),
                  'presence': F.binary_cross_entropy_with_logits(decoded['presence_logit'], positive.float())}
+        if self.off_angle_margin_rad is not None:
+            terms['off_angle'] = raw.sum()*0
         if positive.any():
             truth = parameters[positive]
             if not torch.isfinite(truth).all(): raise ValueError('Undefined geometry on positive target')
@@ -36,6 +45,13 @@ class ConeGeometryLoss(nn.Module):
             y = target[positive].float()
             terms['rendered_mask'] = (1-(2*(soft*y).sum((1, 2, 3))+1e-6)/
                 (soft.sum((1, 2, 3))+y.sum((1, 2, 3))+1e-6)).mean()
+            if self.off_angle_margin_rad is not None:
+                outside = model.renderer.outside_opening(truth, self.off_angle_margin_rad) & (y == 0)
+                dims = (1, 2, 3)
+                extra_background_bce = F.softplus(output['free_logits'][positive].float())
+                area = outside.sum(dims)
+                per_image = (extra_background_bce * outside).sum(dims) / area.clamp_min(1)
+                terms['off_angle'] = per_image.sum() / (area > 0).sum().clamp_min(1)
         else:
             for name in ('axis', 'opening', 'radius', 'rendered_mask'): terms[name] = raw.sum()*0
         return terms

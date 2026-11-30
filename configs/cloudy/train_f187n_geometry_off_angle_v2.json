@@ -1,0 +1,56 @@
+{
+  "variant": "full",
+  "features": [
+    16,
+    32,
+    64,
+    128
+  ],
+  "batch_size": 4,
+  "epochs": 150,
+  "learning_rate": 0.0001,
+  "pos_weight": 1.0,
+  "seed": 42,
+  "num_workers": 0,
+  "cpu_threads": 4,
+  "mixed_precision": true,
+  "loss": "f187n_joint_geometry_off_angle_v2",
+  "bce_weight": 1.0,
+  "dice_weight": 1.0,
+  "max_grad_norm": 5.0,
+  "prediction_threshold": 0.5,
+  "negative_area_flag_fraction": 0.01,
+  "boundary_tolerance_pixels": 2,
+  "selection_metric": "val_balanced_mask_score",
+  "early_stopping": {
+    "enabled": true,
+    "patience": 12,
+    "min_delta": 0.001,
+    "min_epochs": 20
+  },
+  "geometry": {
+    "renderer_version": "projected_bicone_mask_v1",
+    "full_opening_bounds_deg": [
+      5.0,
+      175.0
+    ],
+    "radius_fraction_bounds": [
+      0.05,
+      0.95
+    ],
+    "oversample": 3,
+    "angular_temperature": 0.03,
+    "radial_temperature_pixels": 1.0
+  },
+  "geometry_loss_weights": {
+    "free_mask": 1.0,
+    "presence": 1.0,
+    "axis": 1.0,
+    "opening": 2.0,
+    "radius": 2.0,
+    "rendered_mask": 1.0,
+    "off_angle": 0.25
+  },
+  "status": "Controlled F187N pilot for projected extent and off-angle mask leakage. Loss weights are fixed starting values.",
+  "off_angle_margin_deg": 3.0
+}
