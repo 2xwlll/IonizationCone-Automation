@@ -18,14 +18,14 @@ import numpy as np
 from scipy.ndimage import gaussian_filter, label
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from scripts.cloudy.generate_oiii_cube import nearest_models
+from scripts.cloudy.generate_oiii_cube import MODEL_DISTANCE_SCALES, nearest_models
 from src.jwst_utils.nircam import convolve_kernel
 from src.simple_utils.gas_structure import soft_agn_emission_weight, nuclear_spatial_profile
 from src.simple_utils.wavelengths import cloudy_air_to_vacuum
 from src.simple_utils.hii_population import render_hii_population
 from src.simple_utils.nuclear_sed import nuclear_filter_response
 from src.simple_utils.f187n_calibration import component_group
-from src.simple_utils.f187n import line_response, rebin_surface_brightness, resample_psf
+from src.simple_utils.f187n import discrete_screen_continuum, line_response_grid, rebin_surface_brightness, resample_psf
 from src.simple_utils.synthetic_photometry import photon_bandpass_weights
 from src.simple_utils.cone_geometry import resolve_cone_geometry, LEGACY
 from src.simple_utils.foreground_dust import patchy_screen
@@ -36,8 +36,13 @@ def main():
     parser.add_argument('--config', type=Path, default=Path('configs/cloudy/ngc1068_f187n_pilot_v2.json'))
     parser.add_argument('--export-spectral-state', action='store_true',
                         help='Save pre-integration population state for reproducible spectral diagnostics')
+    parser.add_argument('--no-plots', action='store_true', help='Save all scientific arrays without rendering previews')
     args = parser.parse_args()
-    cfg = json.loads(args.config.read_text())
+    render_f187n(args.config, export_spectral_state=args.export_spectral_state, no_plots=args.no_plots)
+
+
+def render_f187n(config, *, export_spectral_state=False, no_plots=False):
+    cfg = json.loads(config.read_text())
     geometry_metadata = resolve_cone_geometry(cfg['geometry'])
     if geometry_metadata['projection'] == LEGACY:
         warnings.warn('Reproducing legacy approximate cone geometry; use circular_cone_envelope_v2 for new physical-angle experiments')
@@ -109,16 +114,33 @@ def main():
     dust = np.where(fields[1]>0,1.,.5)
     pah = np.where((dust==1)&(log_u < -2.2),.1,0)
 
+    tree = None
+    if cfg.get('use_template_tree'):
+        from scipy.spatial import cKDTree
+        scales = np.array(list(MODEL_DISTANCE_SCALES.values()))
+        points = np.column_stack([grid[name] for name in MODEL_DISTANCE_SCALES])
+        tree = cKDTree(points / scales)
+
     def indices(ionization, nh, model_dust=dust, model_pah=pah):
         result = np.empty((high,high), dtype=np.int32)
         # Avoid allocating an (image,image,81-model) distance cube in RAM.
         for start in range(0,high,24):
             rows = slice(start,start+24)
-            result[rows] = nearest_models(grid,ionization[rows],nh[rows],metallicity[rows],model_dust[rows],model_pah[rows])
+            values = tuple(a[rows] for a in (ionization, nh, metallicity, model_dust, model_pah))
+            if tree is None:
+                result[rows] = nearest_models(grid, *values)
+                continue
+            coordinates = np.stack(values, axis=-1)
+            distances, neighbors = tree.query(coordinates / scales, k=2)
+            closest = neighbors[..., 0]
+            # Retain the original first-grid-entry tie rule at floating-point boundaries.
+            tied = np.isclose(distances[..., 0], distances[..., 1], rtol=1e-12, atol=1e-12)
+            if tied.any():
+                closest[tied] = nearest_models(grid, *(value[tied] for value in values))
+            result[rows] = closest
         return result
 
     cone_index = indices(log_u,density)
-    host_index = indices(np.full_like(log_u,-3),np.clip(density-.5,2,4))
     velocity = np.sign(axial)*cfg['velocity']['maximum_kms']*np.sin(np.deg2rad(geo['inclination_deg']))*np.minimum(radius/.75,1)
     host_velocity = 150*east
     if independent_host:
@@ -128,6 +150,8 @@ def main():
                              np.clip(host_cfg['log_nh']+.4*host_fields[1],2,4),
                              host_dust,host_pah)
         host_velocity = host_cfg['rotation_kms']*host_major/np.sqrt(disk_radius**2+.1**2)
+    else:
+        host_index = indices(np.full_like(log_u,-3),np.clip(density-.5,2,4))
     if cfg.get('foreground_dust'):
         tau, dust_covered = patchy_screen((high,high),fine_scale,cfg['seed'],cfg['foreground_dust'])
         dust_model = 'patchy_screen_v1'
@@ -149,7 +173,8 @@ def main():
     for j, rest in enumerate(grid['rest_line_angstrom']):
         if cfg.get('convert_cached_air_lines_to_vacuum',False):
             rest=float(cloudy_air_to_vacuum(rest))
-        responses = np.array([line_response(rest,z,v,cfg['velocity']['sigma_kms'],fw,throughput) for v in vel_grid])
+        responses = line_response_grid(rest, z, cfg['velocity']['sigma_kms'], tuple(vel_grid),
+                                       tuple(fw), tuple(throughput))
         if max(responses) <= 0:
             continue
         cone_response = np.interp(velocity,vel_grid,responses)
@@ -164,15 +189,21 @@ def main():
             attenuation = np.exp(-tau*(center/(18751*(1+z)))**(-cfg['components']['dust_exponent']))
             gas_maps[f'{population}_{key}'] += weight_map*line_flux[model_index,j]*response*attenuation
     weights = photon_bandpass_weights(fw,fw,throughput)
-    for j,(wave,weight) in enumerate(zip(fw,weights)):
-        # Density Jacobian for observed F_lambda. Foreground screen is shared;
-        # intrinsic nebular emission follows its emitting population, not all gas.
-        values = grid['continuum_rest_flambda'][:,j]/(1+z)
-        attenuation = np.exp(-tau*(wave/(18751*(1+z)))**(-cfg['components']['dust_exponent']))
-        for population,weight_map,model_index in (
-                ('cone',cone_weight,cone_index),('host',host_weight,host_index)):
-            gas_maps[f'{population}_nebular_continuum'] += weight*weight_map*values[model_index]*attenuation
-    hii_diagnostics = {} if args.export_spectral_state else None
+    continuum_populations = (('cone', cone_weight, cone_index), ('host', host_weight, host_index))
+    tabulate_continuum = cfg.get('tabulate_screen_continuum', False)
+    if tabulate_continuum:
+        table, screen_index = discrete_screen_continuum(grid['continuum_rest_flambda'], fw, weights,
+                                        tau, z, cfg['components']['dust_exponent'])
+        for population, weight_map, model_index in continuum_populations:
+            gas_maps[f'{population}_nebular_continuum'] = weight_map * table[model_index, screen_index]
+    else:
+        for j, (wave, weight) in enumerate(zip(fw, weights)):
+            # Density Jacobian for observed F_lambda.
+            values = grid['continuum_rest_flambda'][:,j]/(1+z)
+            attenuation = np.exp(-tau*(wave/(18751*(1+z)))**(-cfg['components']['dust_exponent']))
+            for population, weight_map, model_index in continuum_populations:
+                gas_maps[f'{population}_nebular_continuum'] += weight*weight_map*values[model_index]*attenuation
+    hii_diagnostics = {} if export_spectral_state else None
     if cfg.get('star_forming'):
         sf=cfg['star_forming']
         if cfg.get('calibration'):
@@ -188,7 +219,7 @@ def main():
         star_maps=render_hii_population(hii_grid,sf,east*high/2*fine_scale,
                                         north*high/2*fine_scale,z,tau,
                                         cfg['components']['dust_exponent'],over,rng,
-                                        diagnostics=hii_diagnostics)
+                                        diagnostics=hii_diagnostics, tabulate_continuum=tabulate_continuum)
         agn_p99=float(np.percentile(sum(gas_maps.values()),99))
         hii_p99=float(np.percentile(sum(star_maps.values()),99))
         normalization=sf['relative_to_agn_gas_p99']*agn_p99/max(hii_p99,1e-30)
@@ -198,6 +229,18 @@ def main():
     # Parametric continuum amplitudes are assumptions, not stellar-population fits.
     bulge = np.exp(-3.5*np.sqrt(radius**2+.015**2))
     stellar = cfg['components']['stellar_bulge_relative_to_gas_p99']*gas_p99*bulge*np.exp(-tau)
+    disk_cfg = cfg.get('stellar_disk')
+    if disk_cfg is not None:
+        disk_amplitude = float(disk_cfg['peak_relative_to_gas_p99'])
+        disk_scale = float(disk_cfg['scale_radius_arcsec'])
+        in_front = float(disk_cfg['foreground_fraction'])
+        if not (independent_host and np.isfinite([disk_amplitude, disk_scale, in_front]).all()
+                and disk_amplitude > 0 and disk_scale > 0 and 0 <= in_front <= 1):
+            raise ValueError('Extended stellar disk requires valid parameters and separate host geometry')
+        # Some stellar light lies in front of the dust. Keep this smooth
+        # component in both members of every cone-removal pair.
+        disk = np.exp(-disk_radius * (n / 2 * scale) / disk_scale)
+        stellar += disk_amplitude * gas_p99 * disk * (in_front + (1 - in_front) * np.exp(-tau))
     nuclear = np.zeros_like(gas)
     nuclear_color_factor = 1.
     if cfg.get('nuclear_sed'):
@@ -254,7 +297,7 @@ def main():
     metadata = {
         'status':('exploratory population member with coarse reference calibration; not a physical decomposition'
                   if calibration else 'relative pilot with empirical single-band amplitude matching; not a fitted NGC 1068 model'),
-        'configuration':str(args.config),'configuration_values':cfg,'redshift':z,'shape':[n,n],
+        'configuration':str(config),'configuration_values':cfg,'redshift':z,'shape':[n,n],
         'calibration':cfg.get('calibration'),
         'relative_clean_units':'empirical MJy/sr' if calibration else 'relative photon-weighted units',
         'pixel_scale_arcsec':scale,'intrinsic_pixel_scale_arcsec':fine_scale,'oversample':over,
@@ -263,7 +306,9 @@ def main():
         'independent_host_geometry':independent_host,
         'gas_structure':cfg.get('gas_structure'),'nuclear_structure':cfg.get('nuclear_structure'),
         'foreground_dust':{'model':dust_model,'controls':cfg.get('foreground_dust'),
-            'screen_applies_to':'cone gas, host gas, H II emission and stellar continuum before PSF; nuclear continuum retains its separate normalized SED prescription',
+            'screen_applies_to':('cone gas, host gas, H II emission, stellar bulge and the background fraction of the stellar disk before PSF; nuclear continuum uses its separate SED prescription'
+                if disk_cfg is not None else
+                'cone gas, host gas, H II emission and stellar continuum before PSF; nuclear continuum retains its separate normalized SED prescription'),
             'map_definition':'pre-PSF intrinsic optical depth and coverage; coarse maps are area averages, transmission is mean(exp(-tau))',
             'limitations':'Prescribed foreground screen, no dust mass inference, scattering, thermal re-emission or energy balance; not a torus model'},
         'texture_controls':texture_cfg,
@@ -280,7 +325,8 @@ def main():
             'host':'Low-U AGN grid; separate projected disk and rotation, NOT star-forming H II models'
                    if independent_host else 'Legacy low-U gas excluded inside cone',
             'starforming':'Separate stellar-ionized grid and independently placed H II emission' if cfg.get('star_forming') else 'Not included',
-            'stellar_continuum':'Assumed band-integrated bulge',
+            'stellar_continuum':('Assumed band-integrated bulge and extended exponential disk'
+                                 if disk_cfg is not None else 'Assumed band-integrated bulge'),
             'nuclear_continuum':'Assumed unresolved band-integrated source'},
 
         'galaxy_plus_background_baseline_mjysr':baseline,
@@ -300,7 +346,7 @@ def main():
                        'No physically calibrated luminosity/covering factors or fitted geometry'],
     }
     output.mkdir(parents=True)
-    if args.export_spectral_state:
+    if export_spectral_state:
         spectral_state = dict(cone_weight=cone_weight, host_weight=host_weight,
             cone_index=cone_index, host_index=host_index, velocity=velocity,
             host_velocity=host_velocity, tau=tau, kernel=kernel,
@@ -329,6 +375,9 @@ def main():
         np.save(output/'training_pair'/folder/'f187n_1069.npy',array)
     (output/'configuration.json').write_text(json.dumps(cfg,indent=2)+'\n')
     (output/'metadata.json').write_text(json.dumps(metadata,indent=2)+'\n')
+    if no_plots:
+        print(f'Saved pilot and unchanged geometric mask: {output}')
+        return
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt

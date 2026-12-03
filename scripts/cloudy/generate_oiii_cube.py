@@ -31,12 +31,14 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+MODEL_DISTANCE_SCALES = {"log_u": 0.75, "log_nh_cm3": 1.0,
+                         "metallicity_solar": 0.4, "dust_scale": 0.5, "pah_scale": 0.1}
+
+
 def nearest_models(grid: dict, log_u: np.ndarray, log_nh: np.ndarray,
                    metallicity: np.ndarray, dust_scale: np.ndarray,
                    pah_scale: np.ndarray) -> np.ndarray:
-    scales = {"log_u": 0.75, "log_nh_cm3": 1.0,
-              "metallicity_solar": 0.4, "dust_scale": 0.5,
-              "pah_scale": 0.1}
+    scales = MODEL_DISTANCE_SCALES
     distance = (
         ((log_u[..., None] - grid["log_u"]) / scales["log_u"]) ** 2
         + ((log_nh[..., None] - grid["log_nh_cm3"]) / scales["log_nh_cm3"]) ** 2

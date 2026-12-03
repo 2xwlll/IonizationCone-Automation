@@ -13,6 +13,8 @@ module load anaconda3/2024.10-1
 source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate "$AGN_ENV_PREFIX"
 export MPLBACKEND=Agg
+# Use one numerical thread per independent renderer process.
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 if [[ -n "${AGN_SNAPSHOT_ROOT:-}" ]]; then
   python scripts/maintenance/launch_f187n_pipeline.py --verify-snapshot "$AGN_SNAPSHOT_ROOT"
 fi
@@ -24,7 +26,7 @@ elif [[ "${AGN_RESUME_GENERATION:-0}" != 1 ]]; then
   echo 'Dataset already exists. Use the launcher --resume to verify and continue it.' >&2
   exit 1
 fi
-python scripts/cloudy/prepare_f187n_dataset.py render --dataset "$AGN_DATASET" --all
+python scripts/cloudy/prepare_f187n_dataset.py render --dataset "$AGN_DATASET" --all --workers "${SLURM_CPUS_PER_TASK:-1}"
 python scripts/cloudy/prepare_f187n_dataset.py finalize --dataset "$AGN_DATASET"
 python scripts/cloudy/prepare_f187n_dataset.py validate --dataset "$AGN_DATASET"
 python scripts/cloudy/summarize_f187n_population.py --dataset "$AGN_DATASET" \

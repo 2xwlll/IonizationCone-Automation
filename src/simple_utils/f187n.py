@@ -1,5 +1,6 @@
 """Small numerical building blocks for the first relative F187N prototype."""
 
+from functools import lru_cache
 import re
 
 import numpy as np
@@ -63,6 +64,26 @@ def line_response(rest_a, redshift, velocity_kms, sigma_kms, filter_wave, throug
     wave = np.linspace(center-8*sigma, center+8*sigma, 401)
     profile = np.exp(-.5*((wave-center)/sigma)**2)/(np.sqrt(2*np.pi)*sigma)
     return float(photon_bandpass_weights(wave, filter_wave, throughput)@profile)
+
+
+@lru_cache(maxsize=64)
+def line_response_grid(rest, redshift, sigma, velocities, filter_wave, throughput):
+    """Cache fixed bandpass response tables across realizations in one renderer."""
+    wave, response = np.array(filter_wave), np.array(throughput)
+    values = np.array([line_response(rest, redshift, v, sigma, wave, response) for v in velocities])
+    values.setflags(write=False)
+    return values
+
+
+def discrete_screen_continuum(spectra, wave, weights, tau, redshift, dust_exponent):
+    """Integrate each model spectrum once per optical depth in a two-level screen."""
+    levels, index = np.unique(tau, return_inverse=True)
+    if len(levels) > 2:
+        raise ValueError('Continuum lookup requires a two-level dust screen')
+    wavelength_factor = (wave / (18751. * (1 + redshift)))**(-dust_exponent)
+    attenuated_weights = np.exp(-levels[:, None] * wavelength_factor) * weights
+    table = (np.atleast_2d(spectra) / (1 + redshift)) @ attenuated_weights.T
+    return table, index.reshape(tau.shape)
 
 
 def resample_psf(kernel, old_scale, new_scale):

@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Plan, render, then finalize a reproducible grouped F187N diagnostic dataset."""
 import argparse
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import redirect_stderr, redirect_stdout
 import datetime
+from functools import partial
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import traceback
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT))
@@ -38,7 +42,7 @@ def plan_dataset(config_path, output, count=None):
     if resolve_cone_geometry(base['geometry'])['projection'] != CIRCULAR or base['spatial_pixels'] != 256:
         raise ValueError('Only corrected 256-pixel F187N base configs are supported')
     count = settings['groups'] if count is None else count
-    split = grouped_splits(count, settings['split_seed'])
+    split = grouped_splits(count, settings['split_seed'], settings.get('holdout_fraction', .2))
     paths = [base[k] for k in ('grid','reference','psf')]+[base['star_forming']['grid']]
     paths += [str(Path(base['grid']).parent/'manifest.json'),
               str(Path(base['star_forming']['grid']).parent/'manifest.json')]
@@ -116,7 +120,7 @@ def smooth_control(cfg, matrix, scale, target_flux):
     return image*(target_flux/image.sum())
 
 
-def render_group(output, index):
+def render_group(output, index, *, inline=False):
     plan=json.loads((output/'plan.json').read_text())
     if plan['schema'] != SCHEMA:
         raise ValueError('Legacy plan: create a fresh v2 dataset')
@@ -141,9 +145,22 @@ def render_group(output, index):
         attempt.mkdir(parents=True)
         cfg=json.loads(json.dumps(group['configuration']));cfg['output']=str(attempt/'render')
         write_json(attempt/'config.json',cfg)
+        no_plots = not plan['settings'].get('write_render_plots', True)
         with (attempt/'render.log').open('x') as log:
-            subprocess.run([sys.executable,str(ROOT/'scripts/cloudy/render_f187n_pilot.py'),
-                            '--config',str(attempt/'config.json')],cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,check=True)
+            if inline:
+                from scripts.cloudy.render_f187n_pilot import render_f187n
+                with redirect_stdout(log), redirect_stderr(log):
+                    try:
+                        render_f187n(attempt/'config.json', no_plots=no_plots)
+                    except Exception:
+                        traceback.print_exc()
+                        raise
+            else:
+                command = [sys.executable, str(ROOT/'scripts/cloudy/render_f187n_pilot.py'),
+                           '--config', str(attempt/'config.json')]
+                if no_plots:
+                    command.append('--no-plots')
+                subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
         source=attempt/'render/image_mask.npz'
         meta,cone,other,mask,valid,sigma,total,checks=load_components(source)
         with np.load(source,allow_pickle=False) as f:
@@ -152,6 +169,18 @@ def render_group(output, index):
         if meta['resolved_geometry']!=group['geometry']:raise ValueError('Rendered geometry mismatch')
         scale=plan['pixel_scale_arcsec'];y,x=np.indices(mask.shape)
         radius=np.hypot(x-127.5,y-127.5)*scale
+        host_signal = None
+        if cfg.get('stellar_disk') is not None:
+            aperture = valid & (radius > .7) & (radius < 3.3) & np.isfinite(sigma) & (sigma > 0)
+            if not aperture.any() or np.any(other[aperture] <= 0):
+                raise ValueError('Diffuse-host recipe requires positive non-cone light in the valid annulus')
+            signal_over_noise = other[aperture] / sigma[aperture]
+            host_signal = {
+                'radial_limits_arcsec': [.7, 3.3],
+                'pixels': int(aperture.sum()),
+                'p10_non_cone_signal_over_pixel_noise': float(np.percentile(signal_over_noise, 10)),
+                'fraction_below_pixel_noise': float(np.mean(signal_over_noise < 1)),
+            }
         with np.load(ROOT/cfg['psf'],allow_pickle=False) as f:
             widths=psf_axis_fwhm(f['kernel'],float(f['pixel_scale_arcsec']))
         controls={'smooth_control':smooth_control(cfg,plan['matrix_arcsec'],scale,float(cone.sum())),
@@ -186,6 +215,8 @@ def render_group(output, index):
                 'component_ratio_aperture':'reference-valid pixels, 0.3 < r < 3.3 arcsec; baseline/noise excluded',
                 'source_archive':str(source.relative_to(output)),'source_sha256':sha256(source),
                 'component_checks':checks})
+            if host_signal is not None and variant in ('full', 'cone_free'):
+                rows[-1]['non_cone_light_visibility'] = host_signal
         # A killed writer leaves its attempt, never a half-written completion marker.
         completion=attempt/'completion.pending.json'
         write_json(completion,{'plan_sha256':sha256(output/'plan.json'),'samples':rows})
@@ -230,14 +261,27 @@ def main():
     parser.add_argument('--dataset',required=True,type=Path)
     parser.add_argument('--config',type=Path,default=ROOT/'configs/cloudy/f187n_dataset_pilot_v3.json')
     parser.add_argument('--groups',type=int,help='Override group count for a small pipeline check')
+    parser.add_argument('--workers', type=int, default=1, help='Concurrent render processes for --all')
     choose=parser.add_mutually_exclusive_group()
     choose.add_argument('--group-index',type=int);choose.add_argument('--all',action='store_true')
     args=parser.parse_args();output=args.dataset.resolve()
     if args.action=='plan':plan_dataset(args.config,output,args.groups)
     elif args.action=='render':
         if args.group_index is None and not args.all:parser.error('Specify --group-index or --all')
-        count=len(json.loads((output/'plan.json').read_text())['groups'])
-        for i in range(count) if args.all else [args.group_index]:render_group(output,i)
+        if args.workers < 1 or (args.workers != 1 and not args.all):
+            parser.error('--workers must be positive and only applies to --all')
+        if args.group_index is not None:
+            render_group(output, args.group_index)
+        else:
+            count = len(json.loads((output/'plan.json').read_text())['groups'])
+            if args.workers == 1:
+                for i in range(count):
+                    render_group(output, i)
+            else:
+                os.chdir(ROOT)
+                with ProcessPoolExecutor(max_workers=args.workers) as pool:
+                    for _ in pool.map(partial(render_group, output, inline=True), range(count)):
+                        pass
     elif args.action=='finalize':finalize(output)
     else:validate_manifest(output);print('Dataset manifest, grouping and input hashes verified.')
 

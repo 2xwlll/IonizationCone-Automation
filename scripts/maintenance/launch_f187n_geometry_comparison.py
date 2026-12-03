@@ -23,8 +23,15 @@ def prepare(source, target, groups=None, epochs=None, protocol_config=None):
     original = verify_snapshot(source)
     policy = json.loads((protocol_config or ROOT/'configs/cloudy/f187n_geometry_comparison_v1.json').read_text())
     if policy.get('schema') != 'f187n_geometry_comparison_v1': raise ValueError('Unknown comparison protocol')
-    count = policy['groups'] if groups is None else groups
+    recipe_source = ROOT / policy.get('dataset_config', 'configs/cloudy/f187n_dataset_pilot_v3.json')
+    recipe = json.loads(recipe_source.read_text())
+    count = policy.get('groups', recipe['groups']) if groups is None else groups
     if count < 3 or (epochs is not None and epochs < 1): raise ValueError('Require groups >= 3 and epochs >= 1')
+    for key in ('split_seed', 'parameter_seed', 'first_realization_seed'):
+        recipe[key] = policy.setdefault(key, recipe[key])
+    cpus = policy.get('generation_cpus', 1)
+    if type(cpus) is not int or cpus < 1:
+        raise ValueError('Generation CPU count must be a positive integer')
     prior = json.loads((source/'training/model/config.json').read_text())
     old_dataset = Path(prior['dataset']).resolve()
     if digest(old_dataset/'manifest.json') != prior['dataset_manifest_sha256']:
@@ -50,9 +57,7 @@ def prepare(source, target, groups=None, epochs=None, protocol_config=None):
     settings = snapshot(target, Path(original['environment']), count, cap, 'full', False,
                         scientific_root=source/'code', training_settings=pixel)
     dataset_path = target/'code/configs/cloudy/f187n_dataset_launch.json'
-    recipe = json.loads(dataset_path.read_text())
-    recipe.update(groups=count, split_seed=policy['split_seed'], parameter_seed=policy['parameter_seed'],
-                  first_realization_seed=policy['first_realization_seed'])
+    recipe['groups'] = count
     save(dataset_path, recipe)
     geometry.update(epochs=cap, variant='full')
     save(target/'code/configs/cloudy/f187n_geometry_train_launch.json', geometry)
@@ -70,9 +75,10 @@ def prepare(source, target, groups=None, epochs=None, protocol_config=None):
     return settings
 
 
-def commands(target, generation_id=None):
+def commands(target, generation_id=None, generation_cpus=1):
     common = ['sbatch', '--parsable', '--export=ALL', '--chdir='+str(target/'code')]
-    generation = common+['--output='+str(target/'logs/generate-%j.log'), str(target/'code/scripts/slurm/generate_f187n.slurm')]
+    generation = common+['--cpus-per-task='+str(generation_cpus), '--output='+str(target/'logs/generate-%j.log'),
+                         str(target/'code/scripts/slurm/generate_f187n.slurm')]
     comparison = common+['--dependency=afterok:'+str(generation_id or 'GENERATION_JOB_ID'), '--kill-on-invalid-dep=yes',
         '--output='+str(target/'logs/compare-%j.log'), str(target/'code/scripts/slurm/compare_f187n_geometry.slurm')]
     return generation, comparison
@@ -101,7 +107,8 @@ def main():
     else: settings = prepare(source, target, args.groups, args.epochs, args.protocol_config)
     if digest(source/'snapshot.json') != settings['comparison']['source_snapshot_sha256']:
         raise ValueError('Original snapshot metadata changed')
-    generation, comparison = commands(target)
+    generation_cpus = settings['comparison'].get('generation_cpus', 1)
+    generation, comparison = commands(target, generation_cpus=generation_cpus)
     state = {'status': 'prepared_only', 'commands': [generation, comparison], 'run_root': str(target),
              'groups': settings['groups'], 'epochs_cap': settings['epochs'], 'fresh_seeds': settings['comparison']['first_realization_seed']}
     if not args.dry_run:
@@ -116,7 +123,7 @@ def main():
             state['status']='submitting'; save(record, state)
             state['generation_job']=job_id(subprocess.check_output(generation, env=env, universal_newlines=True))
             state['status']='generation_submitted'; save(record, state)
-            _, comparison=commands(target,state['generation_job']); state['commands'][1]=comparison
+            _, comparison=commands(target,state['generation_job'],generation_cpus); state['commands'][1]=comparison
             state['training_job']=job_id(subprocess.check_output(comparison, env=env, universal_newlines=True))
             state['status']='submitted'; save(record, state)
         except Exception as exc:

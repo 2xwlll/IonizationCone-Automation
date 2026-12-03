@@ -17,6 +17,9 @@ class PilotDatasetTests(unittest.TestCase):
         self.assertEqual([list(split.values()).count(s) for s in ('train','val','test')],[40,12,12])
         self.assertEqual(set(grouped_splits(3,731).values()),{'train','val','test'})
         with self.assertRaises(ValueError):grouped_splits(2,731)
+        split = grouped_splits(1250, 3731, holdout_fraction=.1)
+        self.assertEqual({name: list(split.values()).count(name) for name in ('train', 'val', 'test')},
+                         {'train': 1000, 'val': 125, 'test': 125})
 
     def test_invertible_normalization_preserves_signed_pixels(self):
         raw=np.linspace(-10,200,256).reshape(16,16)

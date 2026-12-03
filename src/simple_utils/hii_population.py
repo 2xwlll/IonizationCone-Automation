@@ -1,12 +1,12 @@
 """Render independently placed stellar-ionized gas from a dedicated CLOUDY grid."""
 import numpy as np
 from scipy.ndimage import gaussian_filter
-from src.simple_utils.f187n import line_response
+from src.simple_utils.f187n import discrete_screen_continuum, line_response_grid
 from src.simple_utils.synthetic_photometry import photon_bandpass_weights
 
 
 def render_hii_population(grid, cfg, east_arcsec, north_arcsec, redshift, tau,
-                          dust_exponent, oversample, rng, diagnostics=None):
+                          dust_exponent, oversample, rng, diagnostics=None, tabulate_continuum=False):
     """Return relative pre-PSF gas maps. Geometry never takes a cone mask."""
     model=int(cfg['model_index'])
     if not 0<=model<len(grid['line_flux']): raise ValueError('Invalid H II model index')
@@ -31,13 +31,18 @@ def render_hii_population(grid, cfg, east_arcsec, north_arcsec, redshift, tau,
     velocities=np.linspace(-400,400,81)
     maps={key:np.zeros_like(radius) for key in ('pa_alpha','other_lines','nebular_continuum')}
     for j,rest in enumerate(grid['rest_line_angstrom']):
-        responses=np.array([line_response(rest,redshift,v,cfg['sigma_kms'],wave,throughput) for v in velocities])
+        responses=line_response_grid(rest,redshift,cfg['sigma_kms'],tuple(velocities),tuple(wave),tuple(throughput))
         response=np.interp(velocity,velocities,responses)
         attenuation=np.exp(-tau*(rest*(1+velocity/299792.458)/18751.)**(-dust_exponent))
         key='pa_alpha' if grid['line_labels'][j]=='H 1' and min(abs(rest-18751),abs(rest-18756.125))<.1 else 'other_lines'
         maps[key]+=spatial*grid['line_flux'][model,j]*response*attenuation
     weight=photon_bandpass_weights(wave,wave,throughput)
-    for j,w in enumerate(wave):
-        maps['nebular_continuum']+=spatial*grid['continuum_rest_flambda'][model,j]/(1+redshift)*weight[j]*np.exp(
-            -tau*(w/(18751.*(1+redshift)))**(-dust_exponent))
+    if tabulate_continuum:
+        table, index = discrete_screen_continuum(grid['continuum_rest_flambda'][model], wave, weight,
+                                                 tau, redshift, dust_exponent)
+        maps['nebular_continuum'] = spatial * table[0, index]
+    else:
+        for j,w in enumerate(wave):
+            maps['nebular_continuum']+=spatial*grid['continuum_rest_flambda'][model,j]/(1+redshift)*weight[j]*np.exp(
+                -tau*(w/(18751.*(1+redshift)))**(-dust_exponent))
     return maps

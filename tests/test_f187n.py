@@ -5,7 +5,8 @@ import unittest
 import numpy as np
 
 from src.simple_utils.f187n import (
-    line_response, printed_emergent_lines, rebin_surface_brightness, resample_psf,
+    discrete_screen_continuum, line_response, printed_emergent_lines,
+    rebin_surface_brightness, resample_psf,
 )
 from src.simple_utils.synthetic_photometry import HC_ERG_ANGSTROM
 
@@ -17,6 +18,18 @@ class F187NPilotTests(unittest.TestCase):
         result = line_response(rest,z,0,85,np.array([17000.,21000.]),np.array([.4,.4]))
         expected = .4*center/HC_ERG_ANGSTROM
         self.assertAlmostEqual(result/expected,1,places=12)
+
+    def test_tabulated_continuum_matches_wavelength_sum_for_two_dust_levels(self):
+        wave = np.array([18650., 18750., 18850.])
+        weights = np.array([.15, .6, .25])
+        spectra = np.array([[1., 2., 3.], [3., 2., 1.]])
+        tau = np.array([[0., .3], [.3, 0.]])
+        model = np.array([[0, 0], [1, 1]])
+        redshift, exponent = .003793, 1.3
+        table, screen = discrete_screen_continuum(spectra, wave, weights, tau, redshift, exponent)
+        attenuation = np.exp(-tau[..., None] * (wave/(18751.*(1+redshift)))**-exponent)
+        expected = (spectra[model] * attenuation * weights).sum(axis=-1)/(1+redshift)
+        np.testing.assert_allclose(table[model, screen], expected, rtol=1e-14)
 
     def test_final_emergent_table_replaces_intrinsic_values_and_keeps_missing_unknown(self):
         text = ('Intrinsic line intensities\nH  1  1.87510m  -2.000  1.0000\n'

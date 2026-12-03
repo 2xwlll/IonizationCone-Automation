@@ -44,10 +44,12 @@ def write_json(path, value):
         stream.write('\n')
 
 
-def grouped_splits(count, seed):
+def grouped_splits(count, seed, holdout_fraction=.2):
     if count < 3:
         raise ValueError('Need at least three independent groups')
-    n = max(1, int(count*.2))
+    if not 0 < holdout_fraction < .5:
+        raise ValueError('Holdout fraction per split must be between zero and one half')
+    n = max(1, int(count*holdout_fraction))
     order = np.random.default_rng(seed).permutation(count)
     return {int(index): ('val' if rank<n else 'test' if rank<2*n else 'train')
             for rank, index in enumerate(order)}

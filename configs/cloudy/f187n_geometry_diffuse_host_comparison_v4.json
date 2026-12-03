@@ -1,0 +1,8 @@
+{
+  "schema": "f187n_geometry_comparison_v1",
+  "dataset_config": "configs/cloudy/f187n_dataset_diffuse_host_v4.json",
+  "generation_cpus": 4,
+  "pixel_train_config": "configs/cloudy/train_f187n_pilot_v3_guarded.json",
+  "geometry_train_config": "configs/cloudy/train_f187n_geometry_off_angle_v2.json",
+  "scope": "Same 1000 training pairs and 125 validation / 125 test pairs for both the pixel U-Net and the joint geometry model. Uses the diffuse-host v4 recipe and an unchanged projected label."
+}

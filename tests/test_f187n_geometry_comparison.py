@@ -88,6 +88,27 @@ class ComparisonWorkflowTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'overlap'): launcher.prepare(source,root/'new')
             self.assertFalse((root/'new').exists())
 
+    def test_diffuse_host_recipe_and_cpu_request_are_frozen_for_arc(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source, _ = self.fixture(root)
+            target = root / 'diffuse'
+            protocol = launcher.ROOT / 'configs/cloudy/f187n_geometry_diffuse_host_comparison_v4.json'
+            args = ['launcher', '--source-run', str(source), '--run-root', str(target),
+                    '--protocol-config', str(protocol)]
+            with patch('sys.argv', args), patch.object(launcher.shutil, 'which', return_value='/bin/sbatch'), \
+                    patch.object(launcher.subprocess, 'check_output', side_effect=['100\n', '101\n']) as submit, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                launcher.main()
+            recipe = json.loads((target/'code/configs/cloudy/f187n_dataset_launch.json').read_text())
+            self.assertEqual(recipe['recipe_version'], 'f187n_diffuse_host_v4')
+            self.assertEqual(recipe['groups'], 1250)
+            self.assertEqual(recipe['holdout_fraction'], .10)
+            self.assertEqual(recipe['first_realization_seed'], 81000)
+            self.assertIn('--cpus-per-task=4', submit.call_args_list[0].args[0])
+            self.assertIn('--dependency=afterok:100', submit.call_args_list[1].args[0])
+            self.assertEqual(verify_snapshot(target)['comparison']['generation_cpus'], 4)
+
     def test_comparison_rejects_different_data_or_training_settings(self):
         config={key:1 for key in SHARED};config['dataset_manifest_sha256']='same'
         configs={'pixel':config,'geometry':dict(config)}
